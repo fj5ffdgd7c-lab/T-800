@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>T-800 Görüş</title>
+<meta name="claude:search" content="Telefon veya bilgisayar kamerasını canlı olarak kırmızı tek renkli T-800 Terminatör bakışına çevirir. Üzerine beyaz HUD çizer: hedef kutuları, radar, pusula, tehdit yüzdesi, mesafe tahmini ve TARGET LOCK. Hareket ve ışık analizi tarayıcıda canlı yapılır. Terminator vizör, robot görüşü, kamera filtresi olarak da bilinir.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#fff;--bg:#000}
+html,body{height:100%;margin:0;background:var(--bg);overflow:hidden;color:var(--ink);font-family:'Share Tech Mono',ui-monospace,Menlo,Consolas,monospace}
+#stage{position:fixed;inset:0;background:var(--bg)}
+#v{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:grayscale(1) contrast(1.35) brightness(1.1)}
+#red{position:absolute;inset:0;background:#ff1414;mix-blend-mode:multiply;pointer-events:none}
+#c{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#pt,#pb{position:fixed;left:0;visibility:hidden;pointer-events:none}
+#pt{top:0;padding-top:env(safe-area-inset-top,0px)}
+#pb{bottom:0;padding-bottom:env(safe-area-inset-bottom,0px)}
+#intro{position:fixed;inset:0;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;text-align:center}
+#intro[hidden]{display:none}
+#intro h1{font-weight:400;font-size:26px;letter-spacing:.12em;margin:0}
+#intro p{margin:0;max-width:30ch;font-size:14px;line-height:1.5;opacity:.8}
+button{font:inherit;color:var(--ink);background:none;border:1px solid var(--ink);padding:12px 22px;font-size:15px;letter-spacing:.08em}
+button:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+#err{color:var(--ink);font-size:13px;max-width:34ch;line-height:1.4}
+#flip{position:fixed;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 46px);padding:6px 10px;font-size:12px;border-color:rgba(255,255,255,.7)}
+#flip[hidden]{display:none}
+</style>
+</head>
+<body>
+<div id="stage"><video id="v" playsinline muted autoplay></video><div id="red"></div><canvas id="c"></canvas></div>
+<div id="pt"></div><div id="pb"></div>
+<button id="flip" hidden>Kamerayı çevir</button>
+<div id="intro">
+  <h1>T-800 GÖRÜŞ</h1>
+  <p>Kameranı açar, dünyayı kırmızı vizörden gösterir. Görüntü cihazdan çıkmaz.</p>
+  <button id="go">Vizörü başlat</button>
+  <div id="err"></div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const v=$('v'),c=$('c'),x=c.getContext('2d');
+const o=document.createElement('canvas');o.width=64;o.height=48;
+const ox=o.getContext('2d',{willReadFrequently:true});
+let W,H,prev=null,stream=null,facing='environment',on=false;
+let mot=0,box=null,boxT=0,faces=[],threat=0,hdg=null,bright=.5,area0=0,trend=0,fd=null,fdBusy=false,lastFd=0,hex='',lastHex=0;
+function rs(){const d=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;c.width=W*d;c.height=H*d;x.setTransform(d,0,0,d,0,0)}
+addEventListener('resize',rs);rs();
+
+async function start(){
+  try{
+    if(stream)stream.getTracks().forEach(t=>t.stop());
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720}},audio:false});
+    v.srcObject=stream;await v.play();
+    $('intro').hidden=true;$('flip').hidden=false;on=true;prev=null;
+    if(!fd&&'FaceDetector' in window){try{fd=new FaceDetector({fastMode:true,maxDetectedFaces:4})}catch(e){}}
+  }catch(e){
+    $('err').textContent='Kamera açılamadı ('+(e&&e.name||'hata')+'). Kamera iznini kontrol et. Bu sayfa içinde kamera engelliyse dosyayı kendi tarayıcında aç.';
+  }
+}
+$('go').onclick=async()=>{
+  try{if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission)await DeviceOrientationEvent.requestPermission()}catch(e){}
+  start();
+};
+$('flip').onclick=()=>{facing=facing==='environment'?'user':'environment';start()};
+addEventListener('deviceorientation',e=>{
+  if(e.webkitCompassHeading!=null)hdg=e.webkitCompassHeading;
+  else if(e.alpha!=null&&e.absolute)hdg=(360-e.alpha)%360;
+});
+
+function analyze(now){
+  if(v.readyState<2)return;
+  ox.drawImage(v,0,0,64,48);
+  const d=ox.getImageData(0,0,64,48).data,g=new Uint8Array(3072);let sum=0;
+  for(let i=0;i<3072;i++){g[i]=d[i*4]*.3+d[i*4+1]*.59+d[i*4+2]*.11;sum+=g[i]}
+  bright=sum/3072/255;
+  const cols=new Uint8Array(64),rows=new Uint8Array(48);let n=0;
+  if(prev)for(let i=0;i<3072;i++)if(Math.abs(g[i]-prev[i])>26){cols[i%64]++;rows[(i/64)|0]++;n++}
+  prev=g;
+  mot+=(Math.min(n/600,1)-mot)*.2;
+  if(n>30){
+    let x0=64,x1=-1,y0=48,y1=-1;
+    for(let i=0;i<64;i++)if(cols[i]>1){if(i<x0)x0=i;if(i>x1)x1=i}
+    for(let i=0;i<48;i++)if(rows[i]>1){if(i<y0)y0=i;if(i>y1)y1=i}
+    if(x1>x0&&y1>y0){
+      const nb=[x0/64,y0/48,(x1+1)/64,(y1+1)/48];
+      box=box?box.map((p,i)=>p+(nb[i]-p)*.35):nb;boxT=now;
+      const a=(box[2]-box[0])*(box[3]-box[1]);trend+=((a-area0)*8-trend)*.2;area0=a;
+    }
+  }
+  if(box&&now-boxT>900)box=null;
+  if(fd&&!fdBusy&&now-lastFd>220){
+    fdBusy=true;lastFd=now;
+    fd.detect(v).then(r=>{faces=r.map(f=>f.boundingBox)}).catch(()=>{faces=[]}).finally(()=>{fdBusy=false});
+  }
+}
+function map(){const vw=v.videoWidth||640,vh=v.videoHeight||480,s=Math.max(W/vw,H/vh);return{vw,vh,s,ox:(vw*s-W)/2,oy:(vh*s-H)/2}}
+function T(s,px,py,sz,al){x.font=sz+'px "Share Tech Mono",ui-monospace,monospace';x.textAlign=al||'left';x.fillText(s,px,py)}
+function seed(n){const s=Math.sin(n*12.9898)*43758.5453;return s-Math.floor(s)}
+
+function draw(now){
+  const t=now/1000;
+  x.clearRect(0,0,W,H);
+  if(!on)return;
+  const st=$('pt').offsetHeight,sb=$('pb').offsetHeight;
+  x.fillStyle='#fff';x.strokeStyle='#fff';x.lineWidth=1;
+  x.shadowColor='rgba(0,0,0,.55)';x.shadowBlur=3;
+
+  /* targets */
+  const m=map(),tg=[];
+  faces.forEach(f=>tg.push({k:'HUMAN',face:true,x:f.x*m.s-m.ox,y:f.y*m.s-m.oy,w:f.width*m.s,h:f.height*m.s}));
+  if(!tg.length&&box){
+    const bx=box[0]*m.vw*m.s-m.ox,by=box[1]*m.vh*m.s-m.oy;
+    tg.push({k:'MOTION OBJECT',x:bx,y:by,w:(box[2]-box[0])*m.vw*m.s,h:(box[3]-box[1])*m.vh*m.s});
+  }
+  tg.sort((a,b)=>b.w*b.h-a.w*a.h);
+  const p=tg[0];
+  let dist=0,want=3;
+  if(p){
+    dist=p.face?Math.max(.4,.15*.9*m.vw*m.s/p.w):Math.min(40,Math.max(.6,1.8/Math.max(p.h/H,.04)));
+    want=Math.min(99,16+mot*70+(p.face?20:0)+(trend>0?10:0));
+  }
+  threat+=(want-threat)*.06;
+  const lock=threat>65&&!!p;
+
+  /* targets drawing */
+  x.globalAlpha=.9;
+  tg.forEach((q,i)=>{
+    if(q.face){
+      x.beginPath();x.globalAlpha=.9;
+      const cx=q.x+q.w/2;
+      x.ellipse(cx,q.y+q.h/2,q.w*.62,q.h*.72,0,0,7);
+      x.moveTo(cx-q.w*.35,q.y+q.h*1.15);
+      x.quadraticCurveTo(cx-q.w*1.5,q.y+q.h*1.5,cx-q.w*1.75,q.y+q.h*3.4);
+      x.moveTo(cx+q.w*.35,q.y+q.h*1.15);
+      x.quadraticCurveTo(cx+q.w*1.5,q.y+q.h*1.5,cx+q.w*1.75,q.y+q.h*3.4);
+      x.stroke();
+    }else{
+      const L=Math.min(q.w,q.h)*.25+6;
+      x.beginPath();
+      [[q.x,q.y,1,1],[q.x+q.w,q.y,-1,1],[q.x,q.y+q.h,1,-1],[q.x+q.w,q.y+q.h,-1,-1]].forEach(([a,b,dx,dy])=>{x.moveTo(a+dx*L,b);x.lineTo(a,b);x.lineTo(a,b+dy*L)});
+      x.stroke();
+    }
+    const d=q.face?Math.max(.4,.15*.9*m.vw*m.s/q.w):Math.min(40,Math.max(.6,1.8/Math.max(q.h/H,.04)));
+    x.globalAlpha=1;T(q.k+'  '+d.toFixed(1)+' M',q.x,Math.max(st+50,q.y-8),11);
+  });
+
+  /* scan line */
+  x.globalAlpha=.3;const sy=((t*.22)%1)*H;x.fillRect(0,sy,W,1);
+  x.globalAlpha=.07;x.fillRect(0,sy-26,W,26);
+
+  /* reticle */
+  x.globalAlpha=.85;const cx=W/2,cy=H/2;
+  x.beginPath();x.arc(cx,cy,20,0,7);
+  x.moveTo(cx-34,cy);x.lineTo(cx-10,cy);x.moveTo(cx+10,cy);x.lineTo(cx+34,cy);
+  x.moveTo(cx,cy-34);x.lineTo(cx,cy-10);x.moveTo(cx,cy+10);x.lineTo(cx,cy+34);x.stroke();
+  x.globalAlpha=.7;T('X '+(cx|0)+' Y '+(cy|0),cx,cy+52,9,'center');
+  if(lock&&((now/350)|0)%2===0){x.globalAlpha=1;T('TARGET LOCK',cx,cy-48,15,'center')}
+
+  /* top bar */
+  x.globalAlpha=1;
+  const mode=lock?'LOCKED':p?'ACQUIRE':'SEARCH',cpu=38+Math.round(12*Math.sin(t*1.3)+mot*30);
+  const k=W/4;
+  T('MODE '+mode,12,st+18,11);T('CPU '+cpu+'%',k*1.45,st+18,11);T('PWR '+(97-((t/30)|0)%3)+'%',k*2.4,st+18,11);T('TGT AUTO',W-12,st+18,11,'right');
+  x.globalAlpha=.75;
+  const dt=new Date();T(dt.toISOString().slice(0,10)+' '+dt.toTimeString().slice(0,8)+'.'+String(dt.getMilliseconds()).padStart(3,'0').slice(0,2),12,st+35,10);
+
+  /* radar */
+  const rx=58,ry=st+112,r=44;
+  x.globalAlpha=.85;x.beginPath();x.arc(rx,ry,r,0,7);x.moveTo(rx+r/2,ry);x.arc(rx,ry,r/2,0,7);
+  x.moveTo(rx-r,ry);x.lineTo(rx+r,ry);x.moveTo(rx,ry-r);x.lineTo(rx,ry+r);x.stroke();
+  const a=t*2.2;x.globalAlpha=.9;x.beginPath();x.moveTo(rx,ry);x.lineTo(rx+Math.cos(a)*r,ry+Math.sin(a)*r);x.stroke();
+  for(let i=1;i<9;i++){x.globalAlpha=.1*(9-i)/9;x.beginPath();x.moveTo(rx,ry);x.arc(rx,ry,r,a-i*.07-.07,a-i*.07);x.closePath();x.fill()}
+  if(p){const ang=(((p.x+p.w/2)/W-.5)*1.05)-Math.PI/2,rr=Math.min(1,dist/12)*r;x.globalAlpha=1;x.beginPath();x.arc(rx+Math.cos(ang)*rr,ry+Math.sin(ang)*rr,3,0,7);x.fill()}
+  const hd=hdg!=null?hdg:(270+Math.sin(t*.2)*18+360)%360;
+  const dirs=['N','NE','E','SE','S','SW','W','NW'];
+  x.globalAlpha=1;T('HDG '+String(Math.round(hd)%360).padStart(3,'0')+' '+dirs[Math.round(hd/45)%8],rx-r,ry+r+16,11);
+  x.globalAlpha=.85;
+  T('LIGHT '+(bright<.3?'LOW':bright<.65?'MED':'HIGH')+' '+Math.round(bright*100)+'%',rx-r,ry+r+32,10);
+  T('TEMP '+(21+Math.round(Math.sin(t*.1)*2))+' C EST',rx-r,ry+r+46,10);
+
+  /* right panel */
+  const rl=[];
+  rl.push('TARGET ANALYSIS');
+  if(p){
+    const id=Math.floor(seed(Math.round(p.x/80)+(p.face?7:1))*9000+1000);
+    const beh=!p.face&&mot<.08?'STATIONARY':trend>.02?'APPROACHING':trend<-.02?'RETREATING':mot>.5?'EVASIVE':'OBSERVING';
+    rl.push('ID    T-'+id,'CLASS '+p.k,'RANGE '+dist.toFixed(1)+' M','THREAT '+Math.round(threat)+'%','PRED  '+beh);
+    if(p.face){rl.push('FACE  '+Math.round(seed(id)*60+20)+'% MATCH','HR    '+Math.round(74+9*Math.sin(t*1.7)+seed(id)*10)+' BPM EST')}
+    rl.push('MOTION '+Math.round(mot*100)+'%');
+  }else rl.push('NO TARGET','SCANNING...');
+  const ry0=st+62;
+  rl.forEach((s,i)=>{x.globalAlpha=i?.95:1;T(s,W-12,ry0+i*15,i?11:12,'right')});
+  x.globalAlpha=.6;x.beginPath();x.moveTo(W-12-(rl[0].length*7.2),ry0+5);x.lineTo(W-12,ry0+5);x.stroke();
+
+  /* bottom bar */
+  const by=H-sb-14;
+  const sc=(t*7)%100;
+  x.globalAlpha=1;T('SCAN '+sc.toFixed(0).padStart(2,'0')+'%',12,by,11);
+  x.globalAlpha=.8;x.beginPath();x.moveTo(78,by-4);x.lineTo(198,by-4);x.stroke();x.fillRect(78,by-6,1.2*sc,4);
+  if(now-lastHex>90){lastHex=now;let s='';for(let i=0;i<30;i++)s+=((Math.random()*256)|0).toString(16).toUpperCase().padStart(2,'0')+' ';hex=s}
+  x.globalAlpha=.6;T(hex,12,by-20,9);
+}
+function loop(now){analyze(now);draw(now);requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
