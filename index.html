@@ -33,8 +33,7 @@ button:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
 #flip[hidden],#snd[hidden]{display:none}
 #rot{position:fixed;inset:0;background:var(--bg);display:none;align-items:center;justify-content:center;text-align:center;font-size:18px;letter-spacing:.1em;line-height:1.8;z-index:5}
 @media (orientation:portrait){body.on #rot{display:flex}}
-body.off #stage{visibility:hidden}
-body.off #flip,body.off #snd{display:none}
+body.off #c{visibility:hidden}
 body.off #rot{display:none!important}
 </style>
 </head>
@@ -46,7 +45,7 @@ body.off #rot{display:none!important}
 <button id="flip" hidden>Kamerayı çevir</button>
 <div id="intro">
   <h1>T-800 GÖRÜŞ</h1>
-  <p>Telefonu yan çevir. Bir nesneye dokun, konturunu çizip analiz etsin. Ekrana iki kez dokunursan vizör kapanır, tekrar iki kez dokununca açılır.</p>
+  <p>Telefonu yan çevir. Bir nesneye dokun, konturunu çizip analiz etsin. Ekrana iki kez dokunursan göstergeler kapanır, tekrar iki kez dokununca açılır.</p>
   <button id="go">Vizörü başlat</button>
   <div id="err"></div>
 </div>
@@ -142,7 +141,7 @@ addEventListener('deviceorientation',e=>{
   else if(e.alpha!=null&&e.absolute)hdg=(360-e.alpha)%360;
 });
 
-/* dokunma: tek = hedef seç, çift = vizörü kapat/aç */
+/* dokunma: tek = hedef seç, çift = göstergeleri kapat/aç */
 document.addEventListener('pointerdown',e=>{
   aud();
   if(!on||(e.target.closest&&e.target.closest('button')))return;
