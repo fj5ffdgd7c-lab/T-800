@@ -23,14 +23,13 @@ html,body{height:100%;margin:0;background:var(--bg);overflow:hidden;color:var(--
 #intro{position:fixed;inset:0;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;text-align:center;z-index:6}
 #intro[hidden]{display:none}
 #intro h1{font-weight:400;font-size:26px;letter-spacing:.12em;margin:0}
-#intro p{margin:0;max-width:34ch;font-size:14px;line-height:1.5;opacity:.8}
+#intro p{margin:0;max-width:36ch;font-size:14px;line-height:1.5;opacity:.8}
 button{font:inherit;color:var(--ink);background:none;border:1px solid var(--ink);padding:12px 22px;font-size:15px;letter-spacing:.08em}
 button:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
 #err{color:var(--ink);font-size:13px;max-width:34ch;line-height:1.4}
-#flip,#snd{position:fixed;right:calc(env(safe-area-inset-right,0px) + 12px);padding:6px 10px;font-size:12px;border-color:rgba(255,255,255,.7);z-index:4}
-#flip{bottom:calc(env(safe-area-inset-bottom,0px) + 40px)}
-#snd{bottom:calc(env(safe-area-inset-bottom,0px) + 78px)}
-#flip[hidden],#snd[hidden]{display:none}
+#btns{position:fixed;right:calc(env(safe-area-inset-right,0px) + 12px);bottom:calc(env(safe-area-inset-bottom,0px) + 40px);display:flex;gap:8px;z-index:4}
+#btns[hidden]{display:none}
+#btns button{padding:6px 10px;font-size:12px;border-color:rgba(255,255,255,.7)}
 #rot{position:fixed;inset:0;background:var(--bg);display:none;align-items:center;justify-content:center;text-align:center;font-size:18px;letter-spacing:.1em;line-height:1.8;z-index:5}
 @media (orientation:portrait){body.on #rot{display:flex}}
 body.off #c{visibility:hidden}
@@ -41,11 +40,14 @@ body.off #rot{display:none!important}
 <div id="stage"><video id="v" playsinline muted autoplay></video><div id="red"></div><canvas id="c"></canvas></div>
 <div id="pt"></div><div id="pb"></div><div id="pl"></div><div id="pr"></div>
 <div id="rot">TELEFONU YAN ÇEVİR<br><span style="font-size:12px;opacity:.7">Ekran dönüş kilidi kapalı olmalı</span></div>
-<button id="snd" hidden>Ses: açık</button>
-<button id="flip" hidden>Kamerayı çevir</button>
+<div id="btns" hidden>
+  <button id="ocrb">Yazı: kapalı</button>
+  <button id="snd">Ses: açık</button>
+  <button id="flip">Kamerayı çevir</button>
+</div>
 <div id="intro">
   <h1>T-800 GÖRÜŞ</h1>
-  <p>Telefonu yan çevir. Bir nesneye dokun, konturunu çizip analiz etsin. Ekrana iki kez dokunursan göstergeler kapanır, tekrar iki kez dokununca açılır.</p>
+  <p>Telefonu yan çevir. Bir nesneye dokun, konturunu çizip analiz etsin. Ekrana iki kez dokunursan göstergeler kapanır, tekrar iki kez dokununca açılır. Konum ve kamera izni isteyecek.</p>
   <button id="go">Vizörü başlat</button>
   <div id="err"></div>
 </div>
@@ -55,12 +57,15 @@ const v=$('v'),c=$('c'),x=c.getContext('2d');
 const o=document.createElement('canvas');o.width=64;o.height=48;
 const ox=o.getContext('2d',{willReadFrequently:true});
 const segc=document.createElement('canvas'),sg=segc.getContext('2d',{willReadFrequently:true});
-let W,H,prev=null,stream=null,facing='environment',on=false,aiStarted=false,off=false;
+const ocv=document.createElement('canvas'),ocx=ocv.getContext('2d');
+let W,H,prev=null,stream=null,facing='environment',on=false,aiStarted=false,off=false,gpsStarted=false;
 let mot=0,box=null,boxT=0,threat=0,hdg=null,bright=.5,area0=0,trend=0;
 let model=null,ai='LOADING',seg=null,segSt='WAIT',dets=[],busy=false,lastDet=0,nid=0;
 let sel=null,cont=null,contT=0,lastSeg=0,segBusy=false,clockSeen=-9999,lastTg=[],lastM=null;
 let ac=null,mute=false,lastTick=0,lastAlarm=0,rowsShown=0;
 let ret={x:0,y:0,r:40,a:0,ready:false},candIdx=-1,tapT=0,tapTimer=null;
+let gps={st:'OFF',lat:null,lon:null,alt:null,acc:null,spd:null,hd:null};
+let ocr={on:false,st:'OFF',worker:null,busy:false,last:0,res:[],resT:-9999,log:[]};
 function rs(){const d=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;c.width=W*d;c.height=H*d;x.setTransform(d,0,0,d,0,0)}
 addEventListener('resize',rs);rs();
 
@@ -116,15 +121,73 @@ async function loadSeg(){
   }catch(e){segSt='OFFLINE'}
 }
 
+/* GPS */
+function startGps(){
+  if(!navigator.geolocation){gps.st='N/A';return}
+  gps.st='WAIT';
+  navigator.geolocation.watchPosition(p=>{
+    const k=p.coords;
+    gps.st='LOCK';gps.lat=k.latitude;gps.lon=k.longitude;gps.alt=k.altitude;gps.acc=k.accuracy;gps.spd=k.speed;gps.hd=k.heading;
+  },e=>{gps.st=e.code===1?'DENIED':'ERROR'},{enableHighAccuracy:true,maximumAge:2000,timeout:20000});
+}
+const fmt=(val,p,n)=>Math.abs(val).toFixed(5)+' '+(val>=0?p:n);
+
+/* yazı okuma (OCR) */
+async function ocrLoad(){
+  ocr.st='LOADING';
+  try{
+    await ld('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
+    ocr.worker=await Tesseract.createWorker('eng+tur');
+    ocr.st='ON';
+  }catch(e){ocr.st='ERROR'}
+}
+function okText(t){
+  t=t.replace(/\s+/g,' ').trim();
+  if(t.length<3)return null;
+  const al=(t.match(/[\p{L}\p{N}]/gu)||[]).length;
+  return al/t.length<.6?null:t;
+}
+async function doOcr(){
+  ocr.busy=true;
+  try{
+    const vw=v.videoWidth,vh=v.videoHeight,k=Math.min(1,1000/vw),w=Math.round(vw*k),h=Math.round(vh*k);
+    ocv.width=w;ocv.height=h;ocx.drawImage(v,0,0,w,h);
+    const r=await ocr.worker.recognize(ocv,{},{text:true,blocks:true});
+    let lines=r.data.lines||[];
+    if(!lines.length&&r.data.blocks){lines=[];r.data.blocks.forEach(b=>(b.paragraphs||[]).forEach(p=>(p.lines||[]).forEach(l=>lines.push(l))))}
+    const out=[];
+    lines.forEach(l=>{
+      if((l.confidence||0)<62)return;
+      const t=okText(l.text||'');if(!t||!l.bbox)return;
+      out.push({t:t.slice(0,40),x0:l.bbox.x0/k,y0:l.bbox.y0/k,x1:l.bbox.x1/k,y1:l.bbox.y1/k});
+    });
+    if(ocr.on){
+      ocr.res=out;ocr.resT=performance.now();
+      out.forEach(z=>{if(!ocr.log.includes(z.t)){ocr.log.unshift(z.t);if(ocr.log.length>3)ocr.log.pop();beep(1800,.03,'square',.03)}});
+    }
+  }catch(e){}
+  ocr.busy=false;ocr.last=performance.now();
+}
+function ocrTick(now){
+  if(ocr.on&&ocr.worker&&!ocr.busy&&now-ocr.last>500&&v.readyState>=2)doOcr();
+}
+$('ocrb').onclick=()=>{
+  ocr.on=!ocr.on;$('ocrb').textContent=ocr.on?'Yazı: açık':'Yazı: kapalı';
+  aud();beep(ocr.on?1000:500,.06,'square',.05);
+  if(!ocr.on){ocr.res=[]}
+  else if(!ocr.worker&&ocr.st!=='LOADING')ocrLoad();
+};
+
 async function start(){
   try{
     if(stream)stream.getTracks().forEach(t=>t.stop());
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720}},audio:false});
     v.srcObject=stream;await v.play();
-    $('intro').hidden=true;$('flip').hidden=false;$('snd').hidden=false;on=true;prev=null;sel=null;cont=null;
+    $('intro').hidden=true;$('btns').hidden=false;on=true;prev=null;sel=null;cont=null;
     document.body.classList.add('on');
     try{if(navigator.wakeLock)await navigator.wakeLock.request('screen')}catch(e){}
     if(!aiStarted){aiStarted=true;loadAI()}
+    if(!gpsStarted){gpsStarted=true;startGps()}
   }catch(e){
     $('err').textContent='Kamera açılamadı ('+(e&&e.name||'hata')+'). Safari için Ayarlar > Safari > Kamera iznini kontrol et.';
   }
@@ -136,10 +199,12 @@ $('go').onclick=async()=>{
   start();
 };
 $('flip').onclick=()=>{facing=facing==='environment'?'user':'environment';start()};
-addEventListener('deviceorientation',e=>{
+function onOri(e){
   if(e.webkitCompassHeading!=null)hdg=e.webkitCompassHeading;
   else if(e.alpha!=null&&e.absolute)hdg=(360-e.alpha)%360;
-});
+}
+addEventListener('deviceorientation',onOri);
+addEventListener('deviceorientationabsolute',onOri);
 
 /* dokunma: tek = hedef seç, çift = göstergeleri kapat/aç */
 document.addEventListener('pointerdown',e=>{
@@ -404,6 +469,20 @@ function draw(now){
     x.globalAlpha=.55;T(z.cls.toUpperCase(),Math.max(L,z.x+4),Math.max(st+48,z.y+12),10);
   });
 
+  /* okunan yazılar */
+  if(ocr.on&&now-ocr.resT<3500){
+    const fa=Math.min(1,(3500-(now-ocr.resT))/700);
+    ocr.res.forEach(z=>{
+      const x0=z.x0*m.s-m.ox,x1=z.x1*m.s-m.ox,y0=z.y0*m.s-m.oy,y1=z.y1*m.s-m.oy;
+      x.globalAlpha=fa;x.lineWidth=1.2;x.beginPath();
+      x.moveTo(x0,y1+3);x.lineTo(x1,y1+3);
+      x.moveTo(x0,y1-3);x.lineTo(x0,y1+3);x.moveTo(x1,y1-3);x.lineTo(x1,y1+3);
+      x.stroke();
+      T(z.t.slice(0,28),Math.max(L,x0),Math.max(st+48,y0-4),Math.max(10,Math.min(14,(y1-y0)*.45)));
+    });
+    x.lineWidth=1;
+  }
+
   /* seçili nesne konturu */
   if(q&&cont&&sel){
     const b=sel.b;
@@ -425,20 +504,32 @@ function draw(now){
   x.globalAlpha=1;
   const mode=lock?'LOCKED':q?(analyzing?'ANALYZE':'SCANNING'):'SEARCH',cpu=38+Math.round(12*Math.sin(t*1.3)+mot*30);
   T('MODE '+mode,L,st+18,11);
-  T('CPU '+cpu+'%',W*.26,st+18,11);
-  T('AI '+ai,W*.38,st+18,11);
-  T('SEG '+segSt,W*.51,st+18,11);
-  T('OBJ '+tg.length,W*.66,st+18,11);
+  T('CPU '+cpu+'%',W*.24,st+18,11);
+  T('AI '+ai,W*.35,st+18,11);
+  T('SEG '+segSt,W*.46,st+18,11);
+  T('OBJ '+tg.length,W*.59,st+18,11);
+  const os=!ocr.on?'OFF':ocr.st==='ON'?(ocr.busy?'READ':'READY'):ocr.st;
+  T('OCR '+os,W*.69,st+18,11);
   T('TGT MANUAL',R,st+18,11,'right');
   if(now-clockSeen<2500){
     const dt=new Date();x.globalAlpha=.9;
     T('TIME '+dt.toTimeString().slice(0,8),L,st+36,11);
   }
 
+  /* GPS: gerçek koordinatlar */
+  x.globalAlpha=.85;
+  const gt=gps.st==='LOCK'
+    ?'LAT '+fmt(gps.lat,'N','S')+'   LON '+fmt(gps.lon,'E','W')+(gps.alt!=null?'   ALT '+Math.round(gps.alt)+' M':'')
+    :'GPS '+({WAIT:'ACQUIRING...',DENIED:'DENIED','N/A':'N/A',ERROR:'NO SIGNAL',OFF:'OFF'}[gps.st]||gps.st);
+  T(gt,W/2,st+34,10,'center');
+
   /* SCAN LEVEL */
   x.globalAlpha=1;
   const base=1000+Math.floor(seed((p?p.id:1)*3)*3000),lvl=p?Math.floor(base*(analyzing?1:pr)):0;
   T('SCAN LEVEL',L,st+54,12);T('*'.repeat(18),L,st+65,10);T(String(lvl).padStart(4,'0'),L,st+81,12);
+
+  /* pusula yönü: gerçek sensör, yoksa yürürken GPS yönü */
+  const hd=hdg!=null?hdg:(gps.hd!=null&&gps.spd>1?gps.hd:null);
 
   /* radar */
   const rx=L+40,ry=st+142,r=40;
@@ -450,9 +541,10 @@ function draw(now){
     const ang=(((z.x+z.w/2)/W-.5)*1.05)-Math.PI/2,rr=Math.min(1,z.d/12)*r;
     x.globalAlpha=1;x.beginPath();x.arc(rx+Math.cos(ang)*rr,ry+Math.sin(ang)*rr,p&&z.id===p.id?3:2,0,7);x.fill();
   });
-  const hd=hdg!=null?hdg:(270+Math.sin(t*.2)*18+360)%360;
+  if(hd!=null){const na=-hd*Math.PI/180-Math.PI/2;x.globalAlpha=1;T('N',rx+Math.cos(na)*(r+9),ry+Math.sin(na)*(r+9)+4,10,'center')}
   const dirs=['N','NE','E','SE','S','SW','W','NW'];
-  x.globalAlpha=1;T('HDG '+String(Math.round(hd)%360).padStart(3,'0')+' '+dirs[Math.round(hd/45)%8],L,ry+r+16,11);
+  x.globalAlpha=1;
+  T(hd!=null?'HDG '+String(Math.round(hd)%360).padStart(3,'0')+' '+dirs[Math.round(hd/45)%8]:'HDG ---',L,ry+r+16,11);
   x.globalAlpha=.85;
   T('LIGHT '+(bright<.3?'LOW':bright<.65?'MED':'HIGH')+' '+Math.round(bright*100)+'%',L,ry+r+31,10);
   T('TEMP '+(21+Math.round(Math.sin(t*.1)*2))+' C EST',L,ry+r+44,10);
@@ -482,8 +574,9 @@ function draw(now){
   const by=H-sb-14,scp=(t*7)%100;
   x.globalAlpha=1;T('SCAN '+scp.toFixed(0).padStart(2,'0')+'%',L,by,11);
   x.globalAlpha=.8;x.beginPath();x.moveTo(L+66,by-4);x.lineTo(L+186,by-4);x.stroke();x.fillRect(L+66,by-6,1.2*scp,4);
+  if(ocr.on){x.globalAlpha=.9;T('TEXT  '+((ocr.log[0]||'SEARCHING...').slice(0,34)),L+210,by,11)}
 }
-function loop(now){if(!off){analyze(now);detect(now);draw(now)}requestAnimationFrame(loop)}
+function loop(now){if(!off){analyze(now);detect(now);draw(now);ocrTick(now)}requestAnimationFrame(loop)}
 requestAnimationFrame(loop);
 </script>
 </body>
